@@ -1,0 +1,16 @@
+# 저장 파일·개인 설정
+backup/
+.claude/
+*.sav
+
+# 남이 만든 코드와 배포본 (README의 안내대로 직접 받는다)
+third_party/
+tools/stl-*/
+overlay/deps/
+
+# 생성물 (로컬 경로가 들어간다)
+overlay/build/
+overlay/dist/
+advisor/runtime/
+__pycache__/
+*.log

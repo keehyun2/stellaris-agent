@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "id": "stellaris-advisor-overlay",
+  "name": "Stellaris advisor overlay",
+  "version": "0.1.0",
+  "description": "In-game Korean chat window that asks Claude about the current game (read-only).",
+  "dll": "stellaris_advisor_overlay.dll",
+  "load": { "wait": "window", "delay_ms": 2000 }
+}
