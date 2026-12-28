@@ -54,10 +54,11 @@ def list_server_tools(node):
 class AdvisorSession:
     """claude 프로세스 하나 = 대화 하나. 결과는 events 큐에 (종류, 값)으로 쌓인다.
 
-    종류: ready, text, tool, done, error, closed
+    종류: ready, text, tool, context, done, error, closed
+    persist를 켜야 CLI가 대화를 저장해서 resume_id로 이어받을 수 있다.
     """
 
-    def __init__(self, model, effort="medium"):
+    def __init__(self, model, effort="medium", resume=None, persist=False):
         claude, node = shutil.which("claude"), shutil.which("node")
         if not claude or not node:
             raise RuntimeError("claude 또는 node 실행 파일을 찾지 못했습니다.")
@@ -91,8 +92,14 @@ class AdvisorSession:
             "--allowedTools", ",".join(sorted(self.allowed)),
             "--disallowedTools", ",".join(blocked),
             "--disable-slash-commands",
-            "--no-session-persistence",
         ]
+        if not persist:
+            command.append("--no-session-persistence")
+        if resume:
+            command += ["--resume", resume]
+        self.resume_id = resume
+        self._persist = persist
+        self._model, self._window, self._usage = model, 0, {}
         env = dict(os.environ,
                    ENABLE_TOOL_SEARCH="false",  # 조회 도구를 처음부터 모두 싣는다
                    CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
@@ -143,12 +150,21 @@ class AdvisorSession:
                 self._proc.kill()
                 self.events.put(("error", "허용하지 않은 도구가 있어 중단했습니다: " + ", ".join(extra)))
                 return
+            self._model = msg.get("model") or self._model
+            if self._persist:
+                self.resume_id = msg.get("session_id") or self.resume_id
             self.events.put(("ready", {"model": msg.get("model"),
                                        "tools": len(msg.get("tools", [])),
                                        "servers": msg.get("mcp_servers", [])}))
         elif kind == "stream_event":
             event = msg.get("event", {})
-            if event.get("type") == "content_block_start":
+            # 컨텍스트 크기는 마지막 요청 하나의 사용량이다. result의 합계는 요청마다 더해져서 쓸 수 없다.
+            if event.get("type") == "message_start":
+                self._usage = dict(event.get("message", {}).get("usage") or {})
+            elif event.get("type") == "message_delta":
+                self._usage.update(event.get("usage") or {})
+                self._put_context()
+            elif event.get("type") == "content_block_start":
                 block = event.get("content_block", {})
                 if block.get("type") == "tool_use":
                     self.events.put(("tool", block["name"].split("__")[-1].removeprefix("stellaris_")))
@@ -162,10 +178,23 @@ class AdvisorSession:
             if msg.get("is_error"):
                 detail = msg.get("result") or msg.get("subtype")
                 self.events.put(("error", str(detail)))
+            models = msg.get("modelUsage") or {}
+            used_model = models.get(self._model)
+            window = (used_model or {}).get("contextWindow") or max(
+                (m.get("contextWindow", 0) for m in models.values()), default=0)
+            if window:
+                self._window = window
+                self._put_context()
             self.events.put(("done", {"seconds": msg.get("duration_ms", 0) / 1000,
                                       "usage": msg.get("usage", {}),
                                       "turns": msg.get("num_turns"),
                                       "cost": msg.get("total_cost_usd")}))
+
+    def _put_context(self):
+        used = sum(self._usage.get(key) or 0 for key in (
+            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+        if used:
+            self.events.put(("context", {"used": used, "window": self._window}))
 
 
 def main():

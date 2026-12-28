@@ -7,6 +7,7 @@ Stellaris 화면 안에 한국어 채팅창을 띄우고, 실행 중인 게임 �
 - 같은 기능의 별도 창 — `advisor/run.cmd`
 - CLI 선택: **Claude Code**, **Antigravity CLI(Gemini)**, **ZCode**
 - 건물·기술 등의 비용과 효과는 설치된 게임의 규칙 파일에서 확인
+- 게임 안 창: 지난 대화를 다시 열어 이어서 질문, 지금 대화의 컨텍스트 크기 표시
 
 비공식 개인 프로젝트이며 Paradox Interactive, Anthropic, Google, Z.ai와 관계가 없습니다.
 
@@ -68,6 +69,15 @@ Steam에서 바로 켜면 플러그인이 올라가지 않습니다.
 
 CLI가 업데이트되면 차단 방식이 달라질 수 있습니다.
 Claude는 `overlay.ini`의 `model`을 쓰고, Gemini와 ZCode는 각 CLI에 저장된 기본 모델을 씁니다.
+
+## 대화 기록과 컨텍스트 표시
+
+- 게임 안 창의 대화는 `advisor/runtime/history/`에 JSON으로 저장됩니다. 지우려면 파일을 삭제하세요.
+  각 CLI도 자기 저장소에 대화를 남깁니다(Claude는 `~/.claude/projects`).
+- "지난 대화"에는 최근 30개가 보입니다. 고르면 그때의 CLI로 바뀌어 이어집니다.
+- "컨텍스트"는 마지막 요청이 차지한 토큰 수입니다. 전체 창 크기와 비율은 CLI가 알려 줄 때만
+  보입니다(Claude, ZCode).
+- 별도 창(`advisor/run.cmd`)에는 이 두 기능이 없습니다.
 
 ## 알려진 한계
 

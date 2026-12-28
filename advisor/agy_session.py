@@ -37,8 +37,9 @@ def _prompt(tools):
 
 
 class AgySession(Session):
-    def __init__(self, model=""):
+    def __init__(self, model="", resume=None):
         super().__init__()
+        self.resume_id = resume
         agy = require("agy", "Antigravity(Gemini)")
         proxy = proxy_command()
         tools = list_tools(proxy)
@@ -59,6 +60,8 @@ class AgySession(Session):
                    "--no-server", "--disable-slash-commands", "--settings", str(settings)]
         if model:
             command += ["--model", model]
+        if resume:
+            command += ["--conversation", resume]
         self._log = open(WORK / "agy-stderr.log", "w", encoding="utf-8")
         self._proc = subprocess.Popen(
             command, cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
@@ -89,8 +92,16 @@ class AgySession(Session):
         self.emit("closed", f"agy가 종료됐습니다(코드 {code}). 자세한 내용: {WORK / 'agy-stderr.log'}")
 
     def _handle(self, message):
-        if message.get("event") == "step_update":
+        if message.get("event") == "init":
+            self.resume_id = message.get("conversation_id") or self.resume_id
+        elif message.get("event") == "step_update":
             step = message["step_update"]
+            # result의 usage는 대화 전체의 누적이라, 컨텍스트 크기는 요청별 값으로 잰다.
+            usage = step.get("usage")
+            if usage and step.get("step_type") == "agent_response":
+                used = sum(usage.get(key) or 0 for key in (
+                    "input_tokens", "cache_read_tokens", "output_tokens"))
+                self.emit("context", {"used": used, "window": 0})
             if step.get("text_delta") and step.get("step_type") == "agent_response":
                 self.emit("text", step["text_delta"])
             if step.get("step_type") != "tool":

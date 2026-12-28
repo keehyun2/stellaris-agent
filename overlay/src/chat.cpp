@@ -4,7 +4,10 @@
 #include "bridge.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -38,6 +41,14 @@ bool g_busy = false;
 bool g_answering = false;
 bool g_submitted = false;
 std::string g_status = "대기";
+std::string g_context;  // "컨텍스트 18.3k / 1000k (2%)". 아직 모르면 비어 있다.
+
+struct Past {
+    std::string id;
+    std::string label;
+};
+std::vector<Past> g_history;
+bool g_historyLoading = false;
 
 struct Backend {
     const char* name;   // bridge.py --backend
@@ -62,15 +73,17 @@ void Add(Role role, std::string text) {
     if (g_messages.size() > 200) g_messages.erase(g_messages.begin());
 }
 
+bool EnsureBridge() {
+    if (bridge::Running()) return true;
+    std::string error;
+    if (bridge::Start(kBackends[g_backend].name, &error)) return true;
+    Add(Role::Error, error);
+    return false;
+}
+
 bool Ask(const std::string& question) {
     if (g_busy) return false;
-    if (!bridge::Running()) {
-        std::string error;
-        if (!bridge::Start(kBackends[g_backend].name, &error)) {
-            Add(Role::Error, error);
-            return false;
-        }
-    }
+    if (!EnsureBridge()) return false;
     Add(Role::You, "나: " + question);
     g_stickToEnd = true;
     bridge::Send("ask", question);
@@ -84,7 +97,22 @@ void NewChat() {
     bridge::Stop();
     g_busy = false;
     g_status = "대기";
+    g_context.clear();
+    g_historyLoading = false;
     Add(Role::Note, "— 새 대화 —");
+}
+
+void RequestHistory() {
+    g_history.clear();
+    g_historyLoading = EnsureBridge();
+    if (g_historyLoading) bridge::Send("list");
+}
+
+void OpenPast(const std::string& id) {
+    if (g_busy || !EnsureBridge()) return;
+    bridge::Send("open", id);
+    g_busy = true;  // 다 불러오기 전에 질문이 섞이지 않게
+    g_status = "불러오는 중...";
 }
 
 void LoadBackendChoice() {
@@ -107,11 +135,71 @@ void BackendCombo() {
             bridge::Stop();
             g_busy = false;
             g_status = "대기";
+            g_context.clear();
+            g_historyLoading = false;
             g_stickToEnd = true;
             Add(Role::Note, std::string("— ") + kBackends[i].label + " 로 바꿨습니다. 새 대화 —");
         }
     }
     ImGui::EndCombo();
+}
+
+// 목록은 펼칠 때마다 다시 받는다. 답하는 중에는 바꿀 수 없다.
+void HistoryCombo() {
+    ImGui::BeginDisabled(g_busy);
+    ImGui::SetNextItemWidth(130.0f);
+    if (ImGui::BeginCombo("##history", "지난 대화", ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::IsWindowAppearing()) RequestHistory();
+        if (g_history.empty()) {
+            ImGui::TextDisabled("%s", g_historyLoading ? "불러오는 중..." : "저장된 대화가 없습니다.");
+        }
+        for (const Past& past : g_history) {
+            ImGui::PushID(past.id.c_str());
+            if (ImGui::Selectable(past.label.c_str())) OpenPast(past.id);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+}
+
+// "앞<TAB>뒤"를 나눈다.
+std::pair<std::string, std::string> SplitTab(const std::string& data) {
+    const size_t tab = data.find('\t');
+    if (tab == std::string::npos) return {data, ""};
+    return {data.substr(0, tab), data.substr(tab + 1)};
+}
+
+std::string Thousands(double tokens) {
+    char text[32];
+    std::snprintf(text, sizeof(text), tokens < 100000.0 ? "%.1fk" : "%.0fk", tokens / 1000.0);
+    return text;
+}
+
+void SetContext(const std::string& data) {
+    const auto parts = SplitTab(data);
+    const double used = std::atof(parts.first.c_str());
+    const double window = std::atof(parts.second.c_str());
+    g_context = "컨텍스트 " + Thousands(used);
+    if (window > 0) {
+        g_context += " / " + Thousands(window) + " (" + std::to_string(static_cast<int>(used * 100.0 / window + 0.5)) + "%)";
+    }
+}
+
+void UseBackend(const std::string& name) {
+    for (int i = 0; i < IM_ARRAYSIZE(kBackends); ++i) {
+        if (name == kBackends[i].name && i != g_backend) {
+            g_backend = i;
+            bridge::SaveBackend(name);
+        }
+    }
+}
+
+void AddPast(const std::string& data) {
+    const auto parts = SplitTab(data);
+    if (parts.first == "you") Add(Role::You, "나: " + parts.second);
+    else if (parts.first == "error") Add(Role::Error, parts.second);
+    else Add(Role::Advisor, parts.second);
 }
 
 void Pump() {
@@ -132,8 +220,31 @@ void Pump() {
         } else if (event.kind == "error") {
             Add(Role::Error, event.data);
             g_answering = false;
+        } else if (event.kind == "context") {
+            SetContext(event.data);
+        } else if (event.kind == "note") {
+            Add(Role::Note, event.data);
+        } else if (event.kind == "item") {
+            const auto parts = SplitTab(event.data);
+            g_history.push_back({parts.first, parts.second});
+        } else if (event.kind == "listed") {
+            g_historyLoading = false;
+        } else if (event.kind == "opened") {
+            g_messages.clear();
+            g_context.clear();
+            g_answering = false;
+            g_stickToEnd = true;
+            Add(Role::Note, "— 지난 대화를 불러왔습니다. 이어서 질문할 수 있습니다. —");
+        } else if (event.kind == "backend") {
+            UseBackend(event.data);
+        } else if (event.kind == "past") {
+            AddPast(event.data);
+        } else if (event.kind == "loaded") {
+            g_busy = false;
+            g_status = "준비됨";
         } else if (event.kind == "closed") {
             bridge::Stop();
+            g_historyLoading = false;
             g_busy = false;
             g_status = "연결 끊김";
             Add(Role::Error, "도우미가 종료됐습니다. 다시 질문하면 새로 연결합니다.");
@@ -254,7 +365,9 @@ void Draw(float width, float height) {
     ImGui::SameLine();
     if (ImGui::Button("새 대화 / 중지")) NewChat();
     ImGui::SameLine();
-    ImGui::TextUnformatted(g_status.c_str());
+    HistoryCombo();
+    const std::string status = g_context.empty() ? g_status : g_status + "  ·  " + g_context;
+    ImGui::TextUnformatted(status.c_str());
 
     const float line = ImGui::GetFrameHeightWithSpacing();
     DrawMessages(line * 2.0f + 4.0f);

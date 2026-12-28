@@ -1,7 +1,9 @@
 """세 CLI 연결부가 함께 쓰는 것들.
 
 연결부(세션)의 모양: send(text), close(), events 큐에 (종류, 값).
-종류: ready, text, tool, done, error, closed
+종류: ready, text, tool, context, done, error, closed
+context의 값은 {"used": 지금 대화가 차지한 토큰, "window": 전체 창 크기(모르면 0)}.
+resume_id는 CLI에서 이 대화를 다시 이어받을 때 쓰는 ID.
 """
 import json
 import os
@@ -86,6 +88,7 @@ def tool_label(name):
 class Session:
     def __init__(self):
         self.events = queue.Queue()
+        self.resume_id = None
         self._closing = False
 
     def emit(self, kind, value=None):

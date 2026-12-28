@@ -11,14 +11,17 @@ from zcode_session import ZCodeSession
 LABELS = {"claude": "Claude", "gemini": "Gemini", "zcode": "ZCode"}
 
 
-def create_session(backend, claude_model="claude-opus-5-6"):
-    """Gemini와 ZCode는 각 CLI에 저장된 기본 모델을 쓴다."""
+def create_session(backend, claude_model="claude-opus-5-6", resume=None, persist=False):
+    """Gemini와 ZCode는 각 CLI에 저장된 기본 모델을 쓴다.
+
+    resume는 이어받을 대화의 ID. persist는 Claude의 대화 저장 여부(나머지는 항상 저장한다).
+    """
     if backend == "claude":
-        return AdvisorSession(claude_model)
+        return AdvisorSession(claude_model, resume=resume, persist=persist)
     if backend == "gemini":
-        return AgySession()
+        return AgySession(resume=resume)
     if backend == "zcode":
-        return ZCodeSession()
+        return ZCodeSession(resume=resume)
     raise RuntimeError(f"모르는 CLI입니다: {backend}")
 
 

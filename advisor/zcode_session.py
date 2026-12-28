@@ -23,7 +23,7 @@ BUILTINS = ("AskUserQuestion Bash Edit EnterPlanMode ExitPlanMode Read TaskStop 
 
 
 class ZCodeSession(Session):
-    def __init__(self, model=""):
+    def __init__(self, model="", resume=None):
         super().__init__()
         shim = Path(require("zcode", "ZCode"))
         script = shim.parent / "node_modules" / "zcode-app-cli" / "bin" / "zcode.js"
@@ -52,12 +52,12 @@ class ZCodeSession(Session):
         if model:
             self._command += ["--model", model]
         self._env = dict(os.environ, ZCODE_CLI_SETTINGS_FILE=str(settings))
-        self._resume = None
+        self.resume_id = resume
         self._proc = None
         self.emit("ready", {"model": model or "zcode 기본값", "tools": len(self._allowed)})
 
     def send(self, text):
-        command = self._command + (["--resume", self._resume] if self._resume else [])
+        command = self._command + (["--resume", self.resume_id] if self.resume_id else [])
         command.append(f"--prompt={text}")
         log = open(WORK / "zcode-stderr.log", "w", encoding="utf-8")
         self._proc = subprocess.Popen(
@@ -80,7 +80,7 @@ class ZCodeSession(Session):
                     continue
                 if message.get("type") == "result":
                     finished = True
-                    self._resume = message.get("sessionId")
+                    self.resume_id = message.get("sessionId") or self.resume_id
                     self.emit("done", {"seconds": time.monotonic() - started,
                                        "usage": message.get("usage", {})})
                 elif not self._handle(message):
@@ -96,6 +96,11 @@ class ZCodeSession(Session):
     def _handle(self, message):
         """계속해도 되면 True."""
         payload = message.get("payload") or {}
+        self.resume_id = message.get("sessionId") or self.resume_id  # 답하는 중에 끊어도 남게
+        if "contextWindow" in payload and payload.get("querySource") == "main_turn":
+            usage = payload.get("usage") or {}  # 요청 하나의 사용량. 입력에 캐시 읽기가 들어 있다.
+            self.emit("context", {"used": (usage.get("inputTokens") or 0) + (usage.get("outputTokens") or 0),
+                                  "window": payload["contextWindow"] or 0})
         count = payload.get("toolCount")
         if count is not None and count != len(self._allowed):
             self.emit("error", f"도구 구성이 예상과 달라 중단했습니다(예상 {len(self._allowed)}개, "
