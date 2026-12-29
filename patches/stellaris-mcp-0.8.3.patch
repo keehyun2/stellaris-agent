@@ -1,0 +1,303 @@
+diff --git a/stellaris_bridge/src/army_access.cpp b/stellaris_bridge/src/army_access.cpp
+index 16f897f..aa57482 100644
+--- a/stellaris_bridge/src/army_access.cpp
++++ b/stellaris_bridge/src/army_access.cpp
+@@ -123,7 +123,7 @@ bool Read(void* army, ArmyInfo& a) {
+ 
+     auto& cb = CommandBuilder::Get();
+     FixedCall power{ cb.Base() + sdk::fn::CArmy_CalcMilitaryPower, army, nullptr, 0 };
+-    if (cb.CallGuarded(&CallPower, &power)) a.power = power.result / 100000.0;
++    if (cb.CallGuarded(&CallPower, &power)) a.power = power.result / 32768.0;
+     if (a.has_morale) {
+         a.morale = morale / 100000.0;
+         FixedCall max_morale{ cb.Base() + sdk::fn::CArmyType_CalcMorale, type, (const void*)(p + kArmyModifier), 0 };
+diff --git a/stellaris_bridge/src/fleet_access.cpp b/stellaris_bridge/src/fleet_access.cpp
+index 217c8df..77266e5 100644
+--- a/stellaris_bridge/src/fleet_access.cpp
++++ b/stellaris_bridge/src/fleet_access.cpp
+@@ -102,7 +102,8 @@ ShipClass ClassOf(void* fleet) {
+ 
+ double MilitaryPower(void* fleet) {
+     int64_t raw = 0;
+-    return fleet && Read((const void*)((uintptr_t)fleet + sdk::ent::CFleet::military_power), &raw) ? raw / 100000.0 : 0.0;
++    // military power is binary fixed point (15 fraction bits), unlike the resource values
++    return fleet && Read((const void*)((uintptr_t)fleet + sdk::ent::CFleet::military_power), &raw) ? raw / 32768.0 : 0.0;
+ }
+ 
+ uint32_t TemplateId(void* fleet) {
+diff --git a/stellaris_bridge/src/game_state.cpp b/stellaris_bridge/src/game_state.cpp
+index c56c279..aaa0d47 100644
+--- a/stellaris_bridge/src/game_state.cpp
++++ b/stellaris_bridge/src/game_state.cpp
+@@ -103,56 +103,6 @@ static bool SafeReadPdxString(const void* pdx_str_addr, char* out, size_t max_le
+     return false;
+ }
+ 
+-static uint32_t ParseU32(const char* str) {
+-    if (!str) return 0;
+-    while (*str) {
+-        if (*str == '\x11') {
+-            str += (*(str + 1) ? 2 : 1);
+-            continue;
+-        }
+-        if (*str >= '0' && *str <= '9') {
+-            return (uint32_t)strtoul(str, nullptr, 10);
+-        }
+-        str++;
+-    }
+-    return 0;
+-}
+-
+-static CapacityInfo ParseCapacity(const char* str) {
+-    CapacityInfo info{};
+-    if (!str) return info;
+-
+-    const char* p = str;
+-    while (*p && (*p < '0' || *p > '9') && *p != '/') {
+-        if (*p == '\x11') {
+-            p += (*(p + 1) ? 2 : 1);
+-            continue;
+-        }
+-        p++;
+-    }
+-    if (*p >= '0' && *p <= '9') {
+-        char* end = nullptr;
+-        info.used = (uint32_t)strtoul(p, &end, 10);
+-        p = end;
+-    }
+-
+-    while (*p && *p != '/') p++;
+-    if (*p == '/') {
+-        p++;
+-        while (*p && (*p < '0' || *p > '9')) {
+-            if (*p == '\x11') {
+-                p += (*(p + 1) ? 2 : 1);
+-                continue;
+-            }
+-            p++;
+-        }
+-        if (*p >= '0' && *p <= '9') {
+-            info.capacity = (uint32_t)strtoul(p, nullptr, 10);
+-        }
+-    }
+-    return info;
+-}
+-
+ GameState& GameState::Get() {
+     static GameState instance;
+     return instance;
+@@ -316,6 +266,20 @@ void CallResourceMax(void* c, void*) {
+     auto* x = (ResourceMaxCtx*)c;
+     ((int64_t* (*)(const void*, int64_t*, const void*))x->fn)(x->resource, &x->result, x->country);
+ }
++// CCountry::CalcNavalCapacity (fixed point out). Not in the generated SDK: the RVA belongs to the
++// same exe build, so it is only used when the SDK matches the running image.
++constexpr uintptr_t kRvaCalcNavalCapacity = 0x812610;
++
++struct NavalCapacityCtx {
++    uintptr_t fn;
++    void* country;
++    int64_t result;
++};
++
++void CallNavalCapacity(void* c, void*) {
++    auto* x = (NavalCapacityCtx*)c;
++    ((int64_t* (*)(const void*, int64_t*, bool, bool, void*))x->fn)(x->country, &x->result, false, false, nullptr);
++}
+ }  // namespace
+ 
+ std::unordered_map<std::string, ResourceDetail> GameState::ReadResources(void* country) {
+@@ -408,117 +372,33 @@ EmpireStats GameState::ReadEmpireStats(void* country) {
+     if (!country) {
+         country = GetPlayerCountry();
+     }
+-    if (country) {
+-        uint32_t colonies = 0;
+-        if (SafeReadU32((const void*)((uintptr_t)country + sdk::ent::CCountry::owned_planets + 0x14), &colonies)) {
+-            stats.colonies = colonies;
+-        }
+-    }
+-
+-    void* idler = GetInGameIdler();
+-    if (!idler) return stats;
+-
+-    void* topbar = nullptr;
+-    if (!SafeReadPtr((const void*)((uintptr_t)idler + 0xAC8), &topbar) || !topbar) {
+-        return stats;
+-    }
+-
+-    void* ui_win = nullptr;
+-    if (!SafeReadPtr((const void*)((uintptr_t)topbar + 0x78), &ui_win) || !ui_win) {
+-        return stats;
+-    }
+-
+-    void* c_arr = nullptr;
+-    uint32_t c_cnt = 0;
+-    if (!SafeReadPtr((const void*)((uintptr_t)ui_win + 0x878), &c_arr) || !c_arr ||
+-        !SafeReadU32((const void*)((uintptr_t)ui_win + 0x884), &c_cnt) || c_cnt == 0 || c_cnt > 20) {
+-        return stats;
+-    }
++    if (!country) return stats;
+ 
+-    // Locate shared_top_bar: child container whose first named entry is "tb_energy_group"
+-    void* shared_tb = nullptr;
+-    char first_name[64];
+-    for (uint32_t j = 0; j < c_cnt; ++j) {
+-        void* child = nullptr;
+-        if (!SafeReadPtr((const void*)((uintptr_t)c_arr + j * 8), &child) || !child) {
+-            continue;
+-        }
+-        void* vec = nullptr;
+-        uint32_t vec_cnt = 0;
+-        if (SafeReadPtr((const void*)((uintptr_t)child + 0x890), &vec) && vec &&
+-            SafeReadU32((const void*)((uintptr_t)child + 0x89C), &vec_cnt) && vec_cnt >= 12) {
+-            if (SafeReadPdxString((const void*)((uintptr_t)vec + 16), first_name, sizeof(first_name)) &&
+-                strcmp(first_name, "tb_energy_group") == 0) {
+-                shared_tb = child;
+-                break;
+-            }
+-        }
++    const uintptr_t c = (uintptr_t)country;
++    uint32_t value = 0;
++    if (SafeReadU32((const void*)(c + sdk::ent::CCountry::owned_planets + 0x14), &value)) {
++        stats.colonies = value;
+     }
+-
+-    if (!shared_tb) return stats;
+-
+-    void* stb_c_arr = nullptr;
+-    uint32_t stb_cnt = 0;
+-    void* vec_names = nullptr;
+-    uint32_t names_cnt = 0;
+-    if (!SafeReadPtr((const void*)((uintptr_t)shared_tb + 0x878), &stb_c_arr) || !stb_c_arr ||
+-        !SafeReadU32((const void*)((uintptr_t)shared_tb + 0x884), &stb_cnt) ||
+-        !SafeReadPtr((const void*)((uintptr_t)shared_tb + 0x890), &vec_names) || !vec_names ||
+-        !SafeReadU32((const void*)((uintptr_t)shared_tb + 0x89C), &names_cnt)) {
+-        return stats;
++    if (SafeReadU32((const void*)(c + sdk::ent::CCountry::empire_size), &value)) {
++        stats.empire_size = value;
+     }
+ 
+-    uint32_t limit = (stb_cnt < names_cnt) ? stb_cnt : names_cnt;
+-    char gname[64];
+-    char kname[64];
+-    char amt_str[64];
+-
+-    for (uint32_t i = 0; i < limit; ++i) {
+-        if (!SafeReadPdxString((const void*)((uintptr_t)vec_names + i * 48 + 16), gname, sizeof(gname))) {
+-            continue;
+-        }
+-
+-        if (strcmp(gname, "empire_size_group") != 0 &&
+-            strcmp(gname, "starbase_group") != 0 &&
+-            strcmp(gname, "navy_group") != 0) {
+-            continue;
+-        }
+-
+-        void* group_child = nullptr;
+-        if (!SafeReadPtr((const void*)((uintptr_t)stb_c_arr + i * 8), &group_child) || !group_child) {
+-            continue;
+-        }
+-
+-        void* keys = nullptr;
+-        uint32_t k_cnt = 0;
+-        void* vals = nullptr;
+-        if (!SafeReadPtr((const void*)((uintptr_t)group_child + 0x710), &keys) || !keys ||
+-            !SafeReadU32((const void*)((uintptr_t)group_child + 0x71C), &k_cnt) || k_cnt == 0 || k_cnt > 20 ||
+-            !SafeReadPtr((const void*)((uintptr_t)group_child + 0x6F8), &vals) || !vals) {
+-            continue;
+-        }
+-
+-        amt_str[0] = '\0';
+-        for (uint32_t k = 0; k < k_cnt; ++k) {
+-            if (SafeReadPdxString((const void*)((uintptr_t)keys + k * 48 + 16), kname, sizeof(kname)) &&
+-                strcmp(kname, "amount") == 0) {
+-                void* val_elem = nullptr;
+-                if (SafeReadPtr((const void*)((uintptr_t)vals + k * 8), &val_elem) && val_elem) {
+-                    SafeReadPdxString((const void*)((uintptr_t)val_elem + 0x168), amt_str, sizeof(amt_str));
+-                }
+-                break;
+-            }
+-        }
+-
+-        if (strcmp(gname, "empire_size_group") == 0) {
+-            stats.empire_size = ParseU32(amt_str);
+-        } else if (strcmp(gname, "starbase_group") == 0) {
+-            stats.starbases = ParseCapacity(amt_str);
+-        } else if (strcmp(gname, "navy_group") == 0) {
+-            stats.naval_capacity = ParseCapacity(amt_str);
++    // fixed point, scaled by 100000
++    auto read_count = [c](std::ptrdiff_t field, uint32_t& out) {
++        int64_t raw = 0;
++        if (SafeReadI64((const void*)(c + field), &raw)) out = (uint32_t)(raw / 100000);
++    };
++    read_count(sdk::ent::CCountry::starbase_capacity_used, stats.starbases.used);
++    read_count(sdk::ent::CCountry::starbase_capacity, stats.starbases.capacity);
++    read_count(sdk::ent::CCountry::used_naval_capacity, stats.naval_capacity.used);
++
++    auto& cb = CommandBuilder::Get();
++    if (cb.SdkMatchesExe()) {
++        NavalCapacityCtx ctx{ base_address_ + kRvaCalcNavalCapacity, country, 0 };
++        if (cb.CallGuarded(&CallNavalCapacity, &ctx) && ctx.result > 0) {
++            stats.naval_capacity.capacity = (uint32_t)(ctx.result / 100000);
+         }
+     }
+-
+     return stats;
+ }
+ 
+@@ -639,10 +519,13 @@ nlohmann::json GameState::GetStatusJson() {
+                 {"capacity", status.stats.starbases.capacity}
+             }},
+             {"naval_capacity", {
+-                {"used", status.stats.naval_capacity.used},
+-                {"capacity", status.stats.naval_capacity.capacity}
++                {"used", status.stats.naval_capacity.used}
+             }}
+         };
++        // unknown is left out rather than reported as 0
++        if (status.stats.naval_capacity.capacity > 0) {
++            root["stats"]["naval_capacity"]["capacity"] = status.stats.naval_capacity.capacity;
++        }
+         root["situation_log"] = {
+             {"situations_count", status.situations_count},
+             {"special_projects_count", status.special_projects_count},
+diff --git a/stellaris_bridge/src/leader_manager.cpp b/stellaris_bridge/src/leader_manager.cpp
+index 92d6bd1..79ab731 100644
+--- a/stellaris_bridge/src/leader_manager.cpp
++++ b/stellaris_bridge/src/leader_manager.cpp
+@@ -225,34 +225,6 @@ uint32_t LeaderManager::GetPlayerCountryId() {
+ std::string LeaderManager::LocalizeKey(const std::string& key) {
+     if (key.empty()) return key;
+ 
+-    static const std::unordered_map<std::string, std::string> kStaticLocMap = {
+-        {"trait_ruler_fertility_preacher", "重视农耕"},
+-        {"trait_ruler_fertility_preacher_2", "重视农耕 II"},
+-        {"leader_trait_lawless", "法外之徒"},
+-        {"leader_trait_lawless_2", "法外之徒 II"},
+-        {"trait_ruler_warlike", "好战者"},
+-        {"trait_ruler_warlike_2", "好战者 II"},
+-        {"trait_ruler_eye_for_talent", "慧眼识珠"},
+-        {"leader_trait_resilient", "坚韧不拔"},
+-        {"leader_trait_adaptable", "适应力强"},
+-        {"leader_trait_archaeologist", "考古学家"},
+-        {"leader_trait_homesteader", "自耕农"},
+-        {"leader_trait_homesteader_2", "自耕农 II"},
+-        {"PRESCRIPTED_ruler_name_humans1", "多洛雷丝·穆万加"},
+-        {"councilor_state", "国务卿"},
+-        {"councilor_defense", "国防部长"},
+-        {"councilor_research", "科技部长"},
+-        {"councilor_ruler_democratic", "总统"},
+-        {"HUMAN1_CHR_Juan", "娟"},
+-        {"HUMAN1_CHR_Zhang", "张"},
+-        {"HUMAN1_CHR_Fang", "芳"},
+-        {"HUMAN1_CHR_Mao", "毛"}
+-    };
+-    auto it = kStaticLocMap.find(key);
+-    if (it != kStaticLocMap.end()) {
+-        return it->second;
+-    }
+-
+     return SafeLocalize(base_address_, key);
+ }
+ 
