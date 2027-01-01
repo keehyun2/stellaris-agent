@@ -17,6 +17,7 @@ import time
 
 import history
 from backends import LABELS, create_session
+from cli_common import notify_sound
 
 _lock = threading.Lock()
 
@@ -110,6 +111,7 @@ class Conversation:
                     emit_context(value)
                 elif kind == "done":
                     emit("done", f"{value['seconds']:.0f}")
+                    notify_sound()
                     self._finish()
                 elif kind == "error":
                     self._fail(value)
@@ -119,6 +121,7 @@ class Conversation:
                     self.stopped = True
                     self._fail(value)
                     emit("done", "0")
+                    notify_sound()
                     self._finish()
             except OSError as exc:  # 기록을 못 써도 대화는 계속한다
                 emit("note", f"대화 기록을 저장하지 못했습니다: {exc}")

@@ -5,13 +5,16 @@
 context의 값은 {"used": 지금 대화가 차지한 토큰, "window": 전체 창 크기(모르면 0)}.
 resume_id는 CLI에서 이 대화를 다시 이어받을 때 쓰는 ID.
 """
+import array
 import json
+import math
 import os
 import queue
 import shutil
 import subprocess
 import sys
 import threading
+import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,6 +82,35 @@ def kill_tree(proc):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
     else:
         proc.kill()
+
+
+def chime_file():
+    """알림음 파일(두 음). Windows 기본 알림음은 음량이 낮으면 게임 소리에 묻혀서 더 크게 만든다."""
+    path = RUNTIME / "notify.wav"
+    if not path.exists():
+        rate = 44100
+        samples = array.array("h")
+        for freq, seconds in ((880, 0.18), (1320, 0.45)):
+            count = int(rate * seconds)
+            for i in range(count):
+                fade = min(1, i / 200, (count - i) / 4000)  # 딱 끊기는 잡음 방지
+                samples.append(int(20000 * fade * math.sin(2 * math.pi * freq * i / rate)))
+        RUNTIME.mkdir(exist_ok=True)
+        with wave.open(str(path), "wb") as out:
+            out.setparams((1, 2, rate, 0, "NONE", ""))
+            out.writeframes(samples.tobytes())
+    return str(path)
+
+
+def notify_sound():
+    """답변이 끝났음을 알림음으로 알린다. 기다리지 않고 바로 돌아온다."""
+    if os.name != "nt":
+        return
+    import winsound
+    try:
+        winsound.PlaySound(chime_file(), winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except (OSError, RuntimeError):  # 소리를 못 내도 답변에는 지장이 없다
+        pass
 
 
 def tool_label(name):

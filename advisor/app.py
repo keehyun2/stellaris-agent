@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from backends import LABELS, create_session
+from cli_common import notify_sound
 
 MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
 QUICK = [
@@ -184,6 +185,7 @@ class App:
             elif kind == "done":
                 self.write("\n")
                 self.set_busy(False, f"준비됨 (답변 {value['seconds']:.0f}초)")
+                notify_sound()
             elif kind == "error":
                 self.write(f"\n{value}\n", "error")
                 self.set_busy(False, "오류")
@@ -192,6 +194,7 @@ class App:
                 self.session.close()
                 self.session = None
                 self.set_busy(False, "연결 끊김")
+                notify_sound()
         self.root.after(50, self.poll)
 
     def quit(self):

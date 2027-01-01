@@ -7,6 +7,7 @@ Stellaris 화면 안에 한국어 채팅창을 띄우고, 실행 중인 게임 �
 - 같은 기능의 별도 창 — `advisor/run.cmd`
 - CLI 선택: **Claude Code**, **Antigravity CLI(Gemini)**, **ZCode**
 - 건물·기술 등의 비용과 효과는 설치된 게임의 규칙 파일에서 확인
+- 답변이 끝나면 알림음 재생
 - 게임 안 창: 지난 대화를 다시 열어 이어서 질문, 지금 대화의 컨텍스트 크기 표시
 
 비공식 개인 프로젝트이며 Paradox Interactive, Anthropic, Google, Z.ai와 관계가 없습니다.
